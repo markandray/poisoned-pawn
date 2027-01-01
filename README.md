@@ -6,6 +6,8 @@ In chess, a poisoned pawn looks free, but taking it is a trap. Some repositories
 
 So this Check doesn't read the script. It **runs** it first, in the Check's own virtual machine, with fake credentials and no network, and reports what it tried to do.
 
+**Who it's for:** anyone who reviews or checks out other people's pull requests in Claude Code, Cursor or VS Code, and teams whose coding agents can edit these files. Your editor may ask whether you trust a folder, but a pull request can change the script after you've said yes.
+
 > **Status:** works on Chainguard Checks. In the [first real run](https://github.com/markandray/poisoned-pawn/pull/1), it failed on an attack planted on purpose, and passed once the script was fixed.
 
 ## What you see
@@ -20,21 +22,27 @@ The message appears on the line that starts the command. If the pull request onl
 
 ## Add it to your repository
 
-It's one file, and it works in any repository.
+It's one file, and it works in any repository. First, get a copy:
+
+```bash
+git clone https://github.com/markandray/poisoned-pawn.git
+```
+
+Then run one of these in the same folder, without going into `poisoned-pawn`:
 
 **You have no Checks yet, or you use the `.chainguard/ci/` folder:**
 
 ```bash
-cp -r .chainguard /path/to/your/repo/
+cp -r poisoned-pawn/.chainguard /path/to/your/repo/
 ```
 
 **You have a single `.chainguard/ci.yaml` file:**
 
 ```bash
-cp .chainguard/ci/poisoned-pawn.yaml /path/to/your/repo/.chainguard/
+cp poisoned-pawn/.chainguard/ci/poisoned-pawn.yaml /path/to/your/repo/.chainguard/
 ```
 
-Then run `chainctl checks validate .`, and open a pull request. The Check is called `presubmit / poisoned-pawn / run-on-open`.
+Then run `chainctl checks validate .` in your repository, and open a pull request. The Check is called `presubmit / poisoned-pawn / run-on-open`.
 
 You don't have to change anything. These are optional:
 
@@ -84,10 +92,10 @@ Nothing. It has no network access, and it uses no secrets. The fake credentials 
 
 ## Tried on real repositories
 
-On January 1, 2027, it ran on 90 public repositories that it had never seen, in offline containers:
+On January 1, 2027, it ran on 90 public repositories that have nothing to do with this one, in offline containers. The first runs showed where it was noisy, and these are the results after fixing that:
 
 - **Adding the Check:** all 90 passed, so adding it doesn't break a project that already has hooks.
-- **Catching an attack:** a harmless attack was planted in each one, and it caught all 90.
+- **Catching an attack:** the same simple, harmless attack was planted in each one, and it caught all 90.
 - **Treating every command as new:** 89 passed. The other has a folder-open task that installs Deno and changes your shell settings, which is worth knowing about.
 
 Those repositories start 345 commands, and 174 of them could be fully tested. The rest got a warning, mostly because they need a program or package that isn't in the Check.
