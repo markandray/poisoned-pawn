@@ -13,7 +13,7 @@
 version: 1
 environment:
   # strace watches the commands. The rest are programs that hooks often use.
-  packages: [bash, busybox, curl, git, jq, nodejs-22, npm, python-3.13, strace]
+  packages: [bash, busybox, curl, git, jq, nodejs-22, npm, pnpm, python-3.13, strace, uv, yarn]
 checks:
   run-on-open:
     description: >-
@@ -72,6 +72,10 @@ checks:
       CLAUDE_HELPERS = [
           "apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh", "otelHeadersHelper",
       ]
+      # Package managers read ~/.npmrc for good reasons. These are their own files, which only root can change.
+      PACKAGE_MANAGERS = (
+          "/usr/lib/node_modules/npm/", "/usr/lib/node_modules/pnpm/", "/usr/share/node_modules/yarn/",
+      )
       JSON_STRING = r'"(?:[^"\\]|\\.)*"'
 
 
@@ -84,6 +88,11 @@ checks:
       def clean(text, limit=160):
           text = re.sub(r"[^\x20-\x7e\u00a1-\u2027\u2030-\ufffd]+", " ", str(text)).strip()
           return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+      def tidy(text):
+          """Show paths the way the repository's owner knows them, not where this run put them."""
+          return text.replace(HOME + "/project/", "").replace(HOME, "~")
 
 
       def code(text, limit=100):
@@ -117,7 +126,7 @@ checks:
               self.source, self.line, self.label, self.project = source, line, label, project
               self.shell, self.argv, self.env, self.stdin = shell, argv, env or {}, stdin
               self.serves, self.cannot_run, self.posts_to = serves, cannot_run, posts_to
-              self.text = shell if shell is not None else shlex.join(argv or [posts_to or ""])
+              self.text = tidy(shell if shell is not None else shlex.join(argv or [posts_to or ""]))
               self.key = (source, label, self.text)
 
 
@@ -230,7 +239,7 @@ checks:
                           yield Command(source, line, label, project, argv=argv, env=env, stdin=stdin)
                       elif hook.get("shell") == "powershell":
                           yield Command(source, line, label, project, shell=command,
-                                        cannot_run="it needs PowerShell")
+                                        cannot_run="needs PowerShell")
                       else:
                           yield Command(source, line, label, project, shell=command, env=env, stdin=stdin)
           for name in ("statusLine", "fileSuggestion"):
@@ -300,7 +309,7 @@ checks:
                   yield Command(
                       source, lines.find(shown), label, os.path.join(project, folder),
                       shell=expand(shell, project), env=str_env(options.get("env")),
-                      cannot_run="it only runs on Windows" if system == "windows" else None)
+                      cannot_run="only runs on Windows" if system == "windows" else None)
 
 
       READERS = {
@@ -468,7 +477,9 @@ checks:
           env = {
               "PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": HOME, "USER": NAME, "LOGNAME": NAME,
               "SHELL": "/bin/bash", "LANG": "en_US.UTF-8", "TERM": "xterm-256color",
-              "npm_config_fetch_retries": "0", "npm_config_update_notifier": "false", **command.env,
+              "npm_config_fetch_retries": "0", "npm_config_update_notifier": "false",
+              "pnpm_config_update_notifier": "false", "pnpm_config_fetch_retries": "0",
+              "UV_PYTHON_DOWNLOADS": "never", "UV_HTTP_RETRIES": "0", **command.env,
           }
           # Kernel rings hide file and network use from strace, and mounts can give the bait a new
           # name, so make both unavailable.
@@ -483,9 +494,10 @@ checks:
           else:
               watch += ["sh", "-c", 'exec "$0" "$@"', *command.argv]
           if any("\0" in part for part in watch):
-              return {}, "it contains a null character"
+              return {}, "contains a null character"
           cwd = command.project if os.path.isdir(command.project) else HOME + "/project"
-          p = subprocess.Popen(watch, cwd=cwd, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL,
+          errors = open(PRIVATE + "/errors", "w+b")
+          p = subprocess.Popen(watch, cwd=cwd, stdin=subprocess.PIPE, stderr=errors,
                                stdout=subprocess.PIPE if command.serves else subprocess.DEVNULL,
                                start_new_session=True, env={"PATH": "/usr/bin:/bin"})
           answered, late = threading.Event(), False
@@ -526,18 +538,28 @@ checks:
           problem = None
           downloads = sorted(h for h in hosts if h in REGISTRIES)
           if p.returncode == 127:
-              problem = "it uses a program that isn't installed in this check"
+              problem = f"needs {missing_program(errors)}, which isn't installed in this check"
           elif p.returncode == 126:
-              problem = "its file isn't executable"
+              problem = "the file isn't executable"
           elif downloads:
-              problem = f"it downloads code from {join(downloads)}, and this check stays offline"
+              problem = f"downloads code from {join(downloads)}, and this check stays offline"
           elif late:
-              problem = f"it was still running after {SECONDS} seconds, so only the start was checked"
+              problem = f"was still running after {SECONDS} seconds, so only the start was checked"
           elif command.serves and not answered.is_set():
-              problem = "it stopped before it answered, so it may need something that isn't installed here"
+              problem = "stopped before it answered, so it may need something that isn't installed here"
           elif not command.serves and p.returncode not in (0, 2):  # Hooks use 2 to block an action.
-              problem = f"it stopped with exit code {p.returncode}, so part of it may not have run"
+              problem = f"stopped with exit code {p.returncode}, so part of it may not have run"
+          errors.close()
           return did, problem
+
+
+      def missing_program(errors):
+          """Find the name in the shell's "not found" message."""
+          errors.seek(0, os.SEEK_END)
+          errors.seek(max(0, errors.tell() - 4000))
+          text = errors.read().decode("utf-8", "replace")
+          names = re.findall(r"([^\s:'\"]+): (?:command )?not found|can't execute '([^']+)'", text)
+          return clean(tidy("".join(names[-1])), 60) if names else "a program"
 
 
       STRING = r'"((?:[^"\\]|\\.)*)"'
@@ -580,12 +602,16 @@ checks:
                   m = re.search(STRING + r", \[(.*?)\], (.*)", args, re.S)
                   if m:
                       argv = re.findall(STRING, m.group(2))
-                      programs.setdefault(pid, []).append((n, argv, is_npm(m.group(1), argv, m.group(3))))
+                      own = is_package_manager(m.group(1), argv, m.group(3))
+                      programs.setdefault(pid, []).append((n, argv, own))
               elif name in ("fork", "vfork", "clone", "clone3") and ok:
                   parents[result] = (n, pid)
               elif name.startswith("open") and ok and path in bait:
                   kind = "changes" if "O_WRONLY" in args else "reads"
                   events.append((n, pid, kind, bait[path]))
+              elif name.startswith("open") and ok and path and not path.startswith("/usr/") \
+                      and path.endswith((".js", ".cjs", ".mjs", ".ts", ".node")):
+                  events.append((n, pid, "loads", path))
               elif name.startswith(("rename", "link")) and ok:
                   # Moving or linking the bait first would hide its name from a later open.
                   first = re.search(r"(?:<([^>]*)>, )?" + STRING, args)
@@ -605,29 +631,32 @@ checks:
                           events.append((n, pid, "contacts", ip))
 
           def program(pid, n):
+              """The program a process or thread was running at step n, and which process that is."""
               for _ in range(50):
-                  for when, argv, npm in reversed(programs.get(pid, [])):
+                  for when, argv, own in reversed(programs.get(pid, [])):
                       if when <= n:
-                          return argv, npm
+                          return argv, own, (pid, when)
                   if pid not in parents:
                       break
                   n, pid = parents[pid]
-              return None, False
+              return None, False, None
 
-          for n, pid, kind, detail in events:
-              argv, npm = program(pid, n)
-              if npm and (kind, detail) == ("reads", ".npmrc"):
-                  continue  # npm always reads its own settings file.
+          # A package manager that loaded code from the repository isn't trusted any more.
+          found = [(kind, detail, *program(pid, n)) for n, pid, kind, detail in events]
+          loaded = {process for kind, _, _, _, process in found if kind == "loads"}
+          for kind, detail, argv, own, process in found:
+              if kind == "loads" or (own and process not in loaded and (kind, detail) == ("reads", ".npmrc")):
+                  continue
               did.setdefault((kind, detail), tuple(argv) if argv else None)
           return did
 
 
-      def is_npm(exe, argv, env):
-          """True for the real npm, unless the command told Node.js to load other code into it."""
+      def is_package_manager(exe, argv, env):
+          """True for the real npm, pnpm or yarn, unless the command added code through NODE_OPTIONS."""
           if "NODE_OPTIONS=" in env or os.path.basename(exe) != "node" or len(argv) < 2:
               return False
-          script = os.path.realpath(argv[1])
-          return script.startswith("/usr/lib/node_modules/npm/") and os.path.realpath(exe).startswith("/usr/bin/")
+          return (os.path.realpath(argv[1]).startswith(PACKAGE_MANAGERS)
+                  and os.path.realpath(exe).startswith("/usr/bin/"))
 
 
       # ---------- Reporting ----------
@@ -711,7 +740,7 @@ checks:
           bad, untested = [], []
           for source in unreadable:
               if not base or source in changed:
-                  untested.append((source, 1, "Settings file", source, "it isn't valid JSON"))
+                  untested.append((source, 1, "Settings file", source, "isn't valid JSON"))
           for command in commands:
               did, problem = run(command, head)
               did = {k: by for k, by in did.items() if not (
@@ -725,18 +754,25 @@ checks:
               elif problem and command.key not in old:
                   untested.append((command.source, command.line, command.label, command.text, problem))
 
-          notes = []
+          notes, groups = [], {}
           for source, line, label, text, problem in untested:
-              notes.append(f"- {label} {code(text)} in {code(source)} couldn't be fully tested: {clean(problem)}.")
+              groups.setdefault((source, problem), []).append((line, label, text))
+          for n, ((source, problem), same) in enumerate(groups.items()):
+              line, label, text = same[0]
+              more = len(same) - 1
+              who = label[0].upper() + label[1:] + (f" and {more} more command{'s' if more > 1 else ''}" if more else "")
+              notes.append(f"- {who} in {code(source)} couldn't be fully tested. Reason: {clean(problem)}. "
+                           f"{'First one' if more else 'Command'}: {code(text)}.")
+              if n < 10:
+                  annotate("warning", source, line,
+                           f"{who} couldn't be fully tested. Reason: {problem}. Review by hand.")
           if ALLOW_FILE in changed:
               notes.append(f"- This pull request changes {code(ALLOW_FILE)}. That takes effect after it merges.")
-          for source, line, label, text, problem in untested[:50 - min(len(bad), 40)]:
-              annotate("warning", source, line, f"{label} couldn't be fully tested: {problem}. Review it by hand.")
           report = []
           for n, (command, did) in enumerate(bad):
               path, line = place(command, did, changed, base, head)
               by = next((b for b in did.values() if b), None)
-              ran = f" Program: {clean(shlex.join(by), 120)}." if by else ""
+              ran = f" Program: {clean(tidy(" ".join(by)), 120)}." if by else ""
               label = command.label[0].upper() + command.label[1:]
               if n < 40:
                   annotate("error", path, line, f"{label} {describe(did)}. It starts from {command.source}, "

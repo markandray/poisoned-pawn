@@ -6,7 +6,7 @@ In chess, a poisoned pawn looks free, but taking it is a trap. Some repositories
 
 So this Check doesn't read the script. It **runs** it first, in the Check's own virtual machine, with fake credentials and no network, and reports what it tried to do.
 
-> **Status:** tested in offline containers and validated with `chainctl checks validate`. It hasn't run on Chainguard Checks yet.
+> **Status:** works on Chainguard Checks. In the [first real run](https://github.com/markandray/poisoned-pawn/pull/1), it failed on an attack planted on purpose, and passed once the script was fixed.
 
 ## What you see
 
@@ -39,7 +39,7 @@ Then run `chainctl checks validate .`, and open a pull request. The Check is cal
 You don't have to change anything. These are optional:
 
 - **Report without blocking:** add `policy: advisory` next to `timeout`.
-- **Programs your hooks need:** add them to `packages`. Python, Node.js, npm, Bash, Git, curl and jq are already there.
+- **Programs your hooks need:** add them to `packages`. Python, uv, Node.js, npm, pnpm, yarn, Bash, Git, curl and jq are already there.
 - **Protect the Check:** a pull request can change what a Check runs. Use a `CODEOWNERS` file so changes to `.chainguard/` need your review.
 
 ## What it runs
@@ -62,6 +62,8 @@ It fails when a command does one of these things, and the same command didn't al
 
 It gives a warning, and doesn't fail, when it can't test a new command fully. That happens when a program is missing, or when the command downloads a package, crashes or keeps running.
 
+You get one warning for each reason, and it names the missing program.
+
 It also fails if it can't watch commands properly. It tests itself first, so a broken Check never looks like a pass.
 
 ## Allow a server you trust
@@ -79,6 +81,16 @@ The Check reads this file from the base branch, so a pull request can't approve 
 ## What the Check can reach
 
 Nothing. It has no network access, and it uses no secrets. The fake credentials are random and made new for each run.
+
+## Tried on real repositories
+
+On January 1, 2027, it ran on 90 public repositories that it had never seen, in offline containers:
+
+- **Adding the Check:** all 90 passed, so adding it doesn't break a project that already has hooks.
+- **Catching an attack:** a harmless attack was planted in each one, and it caught all 90.
+- **Treating every command as new:** 89 passed. The other has a folder-open task that installs Deno and changes your shell settings, which is worth knowing about.
+
+Those repositories start 345 commands, and 174 of them could be fully tested. The rest got a warning, mostly because they need a program or package that isn't in the Check.
 
 ## Limits
 
