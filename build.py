@@ -21,7 +21,7 @@ HEADER = """\
 version: 1
 environment:
   # strace watches the commands. The rest are programs that hooks often use.
-  packages: [bash, busybox, curl, git, jq, nodejs-22, npm, python-3.13, strace]
+  packages: [bash, busybox, curl, git, jq, nodejs-22, npm, pnpm, python-3.13, strace, uv, yarn]
 checks:
   run-on-open:
     description: >-

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run every case in its own offline container: python3 tests/run.py [case ...]"""
 import concurrent.futures
+import os
 import pathlib
 import re
 import subprocess
@@ -33,7 +34,7 @@ if __name__ == "__main__":
                    input=f"FROM cgr.dev/chainguard/wolfi-base\nUSER root\nRUN apk add --no-cache {packages}\n")
     names = sys.argv[1:] or list(CASES)
     failed = 0
-    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+    with concurrent.futures.ThreadPoolExecutor(min(8, os.cpu_count() or 2)) as pool:
         for name, code, output in pool.map(run, names):
             print(("ok    " if code == 0 else "FAIL  ") + name)
             if code or len(names) == 1:
