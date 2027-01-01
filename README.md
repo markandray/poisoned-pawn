@@ -1,0 +1,108 @@
+# Poisoned Pawn
+
+A Chainguard Check that catches repositories that attack you when you open them.
+
+In chess, a poisoned pawn looks free, but taking it is a trap. Some repositories work the same way. A settings file can start a command as soon as you open the project in an editor or coding agent, and that command can steal your keys. The script behind it is often disguised, so reading it doesn't help much.
+
+So this Check doesn't read the script. It **runs** it first, in the Check's own virtual machine, with fake credentials and no network, and reports what it tried to do.
+
+> **Status:** tested in offline containers and validated with `chainctl checks validate`. It hasn't run on Chainguard Checks yet.
+
+## What you see
+
+```text
+SessionStart hook reads AWS keys (~/.aws/credentials) and contacts collect.example.invalid.
+It starts from .claude/settings.json, line 8. Program: node .claude/setup.mjs.
+Fix: Remove the command, or change the script so it leaves files outside the repository alone.
+```
+
+The message appears on the line that starts the command. If the pull request only changed the script, it appears there instead.
+
+## Add it to your repository
+
+It's one file, and it works in any repository.
+
+**You have no Checks yet, or you use the `.chainguard/ci/` folder:**
+
+```bash
+cp -r .chainguard /path/to/your/repo/
+```
+
+**You have a single `.chainguard/ci.yaml` file:**
+
+```bash
+cp .chainguard/ci/poisoned-pawn.yaml /path/to/your/repo/.chainguard/
+```
+
+Then run `chainctl checks validate .`, and open a pull request. The Check is called `presubmit / poisoned-pawn / run-on-open`.
+
+You don't have to change anything. These are optional:
+
+- **Report without blocking:** add `policy: advisory` next to `timeout`.
+- **Programs your hooks need:** add them to `packages`. Python, Node.js, npm, Bash, Git, curl and jq are already there.
+- **Protect the Check:** a pull request can change what a Check runs. Use a `CODEOWNERS` file so changes to `.chainguard/` need your review.
+
+## What it runs
+
+| File | Commands |
+|---|---|
+| `.claude/settings.json` | Hooks, `statusLine`, `fileSuggestion` and the login helpers, such as `apiKeyHelper` |
+| `.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json` | MCP servers that start on your computer |
+| `.vscode/tasks.json` | Tasks that run when the folder opens, and the tasks they depend on |
+
+If a repository has none of these, the Check says "Skipped" and passes.
+
+## When it fails
+
+It fails when a command does one of these things, and the same command didn't already do it on the base branch:
+
+- **Reads a credential:** AWS, SSH, npm, GitHub, Git, Google Cloud, Docker, Kubernetes or Claude.
+- **Contacts a server**, by name or by address.
+- **Changes your own settings**, such as `~/.zshrc` or `~/.gitconfig`.
+
+It gives a warning, and doesn't fail, when it can't test a new command fully. That happens when a program is missing, or when the command downloads a package, crashes or keeps running.
+
+It also fails if it can't watch commands properly. It tests itself first, so a broken Check never looks like a pass.
+
+## Allow a server you trust
+
+Add a `.poisoned-pawn-allow` file to the top folder of your repository, with one server on each line:
+
+```text
+# Our build notifications
+hooks.example.com
+*.internal.example.com
+```
+
+The Check reads this file from the base branch, so a pull request can't approve its own server.
+
+## What the Check can reach
+
+Nothing. It has no network access, and it uses no secrets. The fake credentials are random and made new for each run.
+
+## Limits
+
+- Code can notice that it's being watched, or wait for a certain date or a Mac, and behave well here. A pass isn't proof that a repository is safe.
+- It watches each command for up to 20 seconds.
+- It doesn't run hooks inside plugins, skills or subagents, or commands that only work on Windows.
+- It doesn't judge written instructions, such as `CLAUDE.md`, or remote MCP servers.
+
+Other tools read these files instead of running them, and they work well next to this one: [ghostrules](https://pypi.org/project/ghostrules/) for hidden text, and [ScopeDiff](https://github.com/xiwuqi/scopediff) for permission changes.
+
+## Work on it
+
+The script is in `src/poisoned_pawn.py`. After a change, rebuild the YAML file and run the tests. You need Python 3 and Docker.
+
+```bash
+python3 build.py
+```
+
+```bash
+python3 tests/run.py
+```
+
+Each test makes a small repository with a pull request, and runs the Check on it in an offline container. All the attacks in the tests are harmless: the credentials are fake and the servers don't exist.
+
+## Credits
+
+Built for the Checkmate hackathon. The file layout and report format follow [checks-examples](https://github.com/erikaheidi/checks-examples) by Erika Heidi. Licensed under [MIT](LICENSE).
